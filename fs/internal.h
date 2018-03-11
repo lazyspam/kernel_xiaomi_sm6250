@@ -59,6 +59,7 @@ extern int filename_lookup(int dfd, struct filename *name, unsigned flags,
 #endif
 extern int vfs_path_lookup(struct dentry *, struct vfsmount *,
 			   const char *, unsigned int, struct path *);
+long do_rmdir(int dfd, const char __user *pathname);
 long do_unlinkat(int dfd, struct filename *name);
 
 /*
