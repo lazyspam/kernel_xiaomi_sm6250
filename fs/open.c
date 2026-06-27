@@ -374,7 +374,6 @@ SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
 	struct cred *override_cred;
 	struct path path;
 	struct inode *inode;
-	struct vfsmount *mnt;
 	int res;
 	unsigned int lookup_flags = LOOKUP_FOLLOW;
 #ifdef CONFIG_KSU_SUSFS
@@ -454,7 +453,7 @@ orig_flow:
 	}
 
 	inode = d_backing_inode(path.dentry);
-	mnt = path.mnt;
+	struct vfsmount *mnt = path.mnt;
 
 	if ((mode & MAY_EXEC) && S_ISREG(inode->i_mode)) {
 		/*
