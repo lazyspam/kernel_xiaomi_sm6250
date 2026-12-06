@@ -1195,6 +1195,26 @@ static int override_release(char __user *release, size_t len)
 	return ret;
 }
 
+/*
+ * Release reported to the BPF loaders / netd. CONFIG_FAKE_UNAME_NONE keeps
+ * the default LazyExec value; the other choices override it.
+ */
+#if defined(CONFIG_FAKE_UNAME_5_4)
+#define FAKE_UNAME_RELEASE	"5.4.200"
+#elif defined(CONFIG_FAKE_UNAME_5_10)
+#define FAKE_UNAME_RELEASE	"5.10.200"
+#elif defined(CONFIG_FAKE_UNAME_5_15)
+#define FAKE_UNAME_RELEASE	"5.15.200"
+#elif defined(CONFIG_FAKE_UNAME_6_1)
+#define FAKE_UNAME_RELEASE	"6.1.200"
+#elif defined(CONFIG_FAKE_UNAME_6_6)
+#define FAKE_UNAME_RELEASE	"6.6.200"
+#elif defined(CONFIG_FAKE_UNAME_6_12)
+#define FAKE_UNAME_RELEASE	"6.12.200"
+#else
+#define FAKE_UNAME_RELEASE	"5.15.207"
+#endif
+
 extern bool legacy_ebpf __read_mostly;
 
 #ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
@@ -1218,7 +1238,7 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 	    !strncmp(current->comm, "uprobestatsbpfload", 18) ||
 	    !strncmp(current->comm, "netd", 4)) {
 		if (current_uid().val == 0 && !legacy_ebpf) {
-			strcpy(tmp.release, "5.15.207");
+			strcpy(tmp.release, FAKE_UNAME_RELEASE);
 			pr_debug("fake uname: %s/%d release=%s\n",
 				 current->comm, current->pid, tmp.release);
 		}
