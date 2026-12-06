@@ -556,6 +556,8 @@ $(error "Clang with Android --target detected. Did you specify CLANG_TRIPLE?")
 endif
 endif # CROSS_COMPILE
 
+# Default to clang's integrated assembler; opt out with LLVM_IAS=0.
+LLVM_IAS	?= 1
 ifneq ($(LLVM_IAS),1)
 CLANG_FLAGS	+= -no-integrated-as
 GCC_TOOLCHAIN_DIR := $(dir $(shell which $(CROSS_COMPILE)elfedit))
