@@ -6956,9 +6956,28 @@ boosted_task_util(struct task_struct *task)
 	trace_sched_boost_task(task, util, margin);
 
 	if (sched_feat(SCHEDTUNE_BOOST_UTIL))
-		return util + margin;
-	else
-		return util;
+		util += margin;
+
+#ifdef CONFIG_UCLAMP_TASK
+	/*
+	 * Size the task by its effective uclamp range, like CASS does at
+	 * wakeup (cass_fit_util()), so misfit detection and the load balancer
+	 * agree with the wakeup placement: a uclamp.min boost makes the task
+	 * misfit on CPUs without room for it, a uclamp.max cap lets a heavy
+	 * task fit a smaller CPU.
+	 */
+	if (uclamp_is_used()) {
+		unsigned long util_min = uclamp_eff_value(task, UCLAMP_MIN);
+		unsigned long util_max = uclamp_eff_value(task, UCLAMP_MAX);
+
+		/* Like uclamp_util_with(), a min above max wins */
+		if (util_min >= util_max)
+			return util_min;
+		util = clamp(util, util_min, util_max);
+	}
+#endif
+
+	return util;
 }
 
 static unsigned long cpu_util_without(int cpu, struct task_struct *p);
