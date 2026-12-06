@@ -1202,7 +1202,7 @@ static int override_release(char __user *release, size_t len)
 #if defined(CONFIG_FAKE_UNAME_5_4)
 #define FAKE_UNAME_RELEASE	"5.4.200"
 #elif defined(CONFIG_FAKE_UNAME_5_10)
-#define FAKE_UNAME_RELEASE	"5.10.200"
+#define FAKE_UNAME_RELEASE	"5.10.239"
 #elif defined(CONFIG_FAKE_UNAME_5_15)
 #define FAKE_UNAME_RELEASE	"5.15.200"
 #elif defined(CONFIG_FAKE_UNAME_6_1)
