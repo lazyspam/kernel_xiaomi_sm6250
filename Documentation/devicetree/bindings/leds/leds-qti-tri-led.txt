@@ -43,6 +43,12 @@ Properties for child nodes:
 	Value type: <string>
 	Definition: see Documentation/devicetree/bindings/leds/common.txt;
 
+- qcom,alias-label:
+	Usage: optional
+	Value type: <string>
+	Definition: Registers a second LED class device with this name that
+		drives the same LED, so userspace expecting either name works.
+
 - linux,default-trigger:
 	Usage: optional
 	Value_type: <string>

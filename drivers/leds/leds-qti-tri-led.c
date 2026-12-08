@@ -59,12 +59,14 @@ struct led_setting {
 
 struct qpnp_led_dev {
 	struct led_classdev	cdev;
+	struct led_classdev	alias;
 	struct pwm_device	*pwm_dev;
 	struct pwm_setting	pwm_setting;
 	struct led_setting	led_setting;
 	struct qpnp_tri_led_chip	*chip;
 	struct mutex		lock;
 	const char		*label;
+	const char		*alias_label;
 	const char		*default_trigger;
 	u8			id;
 	bool			blinking;
@@ -355,12 +357,42 @@ static int qpnp_tri_led_set_blink(struct led_classdev *led_cdev,
 	return rc;
 }
 
+/* The alias is a second sysfs name for the same LED; forward to the real one. */
+static int qpnp_tri_led_alias_set_brightness(struct led_classdev *alias,
+		enum led_brightness brightness)
+{
+	led_set_brightness(&container_of(alias, struct qpnp_led_dev, alias)->cdev,
+				brightness);
+	return 0;
+}
+
+static enum led_brightness qpnp_tri_led_alias_get_brightness(
+			struct led_classdev *alias)
+{
+	return container_of(alias, struct qpnp_led_dev, alias)->cdev.brightness;
+}
+
+static int qpnp_tri_led_alias_set_blink(struct led_classdev *alias,
+		unsigned long *on_ms, unsigned long *off_ms)
+{
+	led_blink_set(&container_of(alias, struct qpnp_led_dev, alias)->cdev,
+				on_ms, off_ms);
+	return 0;
+}
+
+static struct qpnp_led_dev *dev_to_tri_led(struct device *dev)
+{
+	struct led_classdev *led_cdev = dev_get_drvdata(dev);
+
+	if (led_cdev->blink_set == qpnp_tri_led_alias_set_blink)
+		return container_of(led_cdev, struct qpnp_led_dev, alias);
+	return container_of(led_cdev, struct qpnp_led_dev, cdev);
+}
+
 static ssize_t breath_show(struct device *dev, struct device_attribute *attr,
 							char *buf)
 {
-	struct led_classdev *led_cdev = dev_get_drvdata(dev);
-	struct qpnp_led_dev *led =
-		container_of(led_cdev, struct qpnp_led_dev, cdev);
+	struct qpnp_led_dev *led = dev_to_tri_led(dev);
 
 	return snprintf(buf, PAGE_SIZE, "%d\n", led->led_setting.breath);
 }
@@ -370,15 +402,13 @@ static ssize_t breath_store(struct device *dev, struct device_attribute *attr,
 {
 	int rc;
 	bool breath;
-	struct led_classdev *led_cdev = dev_get_drvdata(dev);
-	struct qpnp_led_dev *led =
-		container_of(led_cdev, struct qpnp_led_dev, cdev);
+	struct qpnp_led_dev *led = dev_to_tri_led(dev);
 
 	rc = kstrtobool(buf, &breath);
 	if (rc < 0)
 		return rc;
 
-	cancel_work_sync(&led_cdev->set_brightness_work);
+	cancel_work_sync(&led->cdev.set_brightness_work);
 
 	mutex_lock(&led->lock);
 	if (led->breathing == breath)
@@ -437,15 +467,48 @@ static int qpnp_tri_led_register(struct qpnp_tri_led_chip *chip)
 				goto err_out;
 			}
 		}
+
+		if (!led->alias_label)
+			continue;
+
+		led->alias.name = led->alias_label;
+		led->alias.max_brightness = LED_FULL;
+		led->alias.brightness_set_blocking =
+				qpnp_tri_led_alias_set_brightness;
+		led->alias.brightness_get = qpnp_tri_led_alias_get_brightness;
+		led->alias.blink_set = qpnp_tri_led_alias_set_blink;
+
+		rc = devm_led_classdev_register(chip->dev, &led->alias);
+		if (rc < 0) {
+			dev_err(chip->dev, "%s alias led class device registering failed, rc=%d\n",
+							led->alias_label, rc);
+			goto err_out;
+		}
+
+		if (pwm_get_output_type_supported(led->pwm_dev)
+				& PWM_OUTPUT_MODULATED) {
+			rc = sysfs_create_files(&led->alias.dev->kobj,
+					breath_attrs);
+			if (rc < 0) {
+				dev_err(chip->dev, "Create breath file for %s led failed, rc=%d\n",
+						led->alias_label, rc);
+				goto err_out;
+			}
+		}
 	}
 
 	return 0;
 
 err_out:
 	for (j = 0; j <= i; j++) {
-		if (j < i)
+		if (j < i) {
 			sysfs_remove_files(&chip->leds[j].cdev.dev->kobj,
 					breath_attrs);
+			if (chip->leds[j].alias.dev)
+				sysfs_remove_files(
+					&chip->leds[j].alias.dev->kobj,
+					breath_attrs);
+		}
 		mutex_destroy(&chip->leds[j].lock);
 	}
 	return rc;
@@ -544,6 +607,8 @@ static int qpnp_tri_led_parse_dt(struct qpnp_tri_led_chip *chip)
 		led->label =
 			of_get_property(child_node, "label", NULL) ? :
 							child_node->name;
+		led->alias_label =
+			of_get_property(child_node, "qcom,alias-label", NULL);
 
 		led->pwm_dev =
 			devm_of_pwm_get(chip->dev, child_node, NULL);
@@ -625,6 +690,9 @@ static int qpnp_tri_led_remove(struct platform_device *pdev)
 	mutex_destroy(&chip->bus_lock);
 	for (i = 0; i < chip->num_leds; i++) {
 		sysfs_remove_files(&chip->leds[i].cdev.dev->kobj, breath_attrs);
+		if (chip->leds[i].alias.dev)
+			sysfs_remove_files(&chip->leds[i].alias.dev->kobj,
+					breath_attrs);
 		mutex_destroy(&chip->leds[i].lock);
 	}
 	dev_set_drvdata(chip->dev, NULL);

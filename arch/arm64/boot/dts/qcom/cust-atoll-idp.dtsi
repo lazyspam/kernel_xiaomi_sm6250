@@ -40,7 +40,8 @@
 
 &pm6150l_rgb_led {
 	red {
-		label = "red";
+		label = "red";			/* MIUI */
+		qcom,alias-label = "white";	/* AOSP */
 	};
 
 	green {
