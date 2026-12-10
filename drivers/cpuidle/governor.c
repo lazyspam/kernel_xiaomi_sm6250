@@ -107,6 +107,10 @@ int cpuidle_governor_latency_req(unsigned int cpu)
 	struct device *device = get_cpu_device(cpu);
 	int device_req = dev_pm_qos_raw_read_value(device);
 
+	/* 4.14 dev pm qos: 0 means no constraint (5.x returns S32_MAX for that) */
+	if (device_req <= 0)
+		return global_req;
+
 	return device_req < global_req ? device_req : global_req;
 }
 EXPORT_SYMBOL_GPL(cpuidle_governor_latency_req);
