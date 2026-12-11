@@ -766,6 +766,9 @@ struct smb_charger {
 	ktime_t			dcin_uv_last_time;
 	int			last_wls_vout;
 
+	/* battery drain while status says charging */
+	unsigned long		batt_drain_start;
+
 	/* charger type recheck */
 	int			recheck_charger;
 	int			precheck_charger_type;

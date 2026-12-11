@@ -2320,7 +2320,55 @@ static bool smblib_is_jeita_warm_charging(struct smb_charger *chg)
 		return false;
 }
 
+static int __smblib_get_prop_batt_status(struct smb_charger *chg,
+				union power_supply_propval *val);
+
+/*
+ * Battery current (positive = discharging) above which a "charging" status
+ * is treated as a drain, and how long that drain must last before the
+ * status is corrected. The delay rides out short ICL dips during PD/AICL
+ * renegotiation.
+ */
+#define BATT_DRAIN_THRESH_UA	100000
+#define BATT_DRAIN_DELAY_MS	30000
+
 int smblib_get_prop_batt_status(struct smb_charger *chg,
+				union power_supply_propval *val)
+{
+	union power_supply_propval ibat = {0, };
+	int rc;
+
+	rc = __smblib_get_prop_batt_status(chg, val);
+	if (rc < 0 || val->intval != POWER_SUPPLY_STATUS_CHARGING) {
+		chg->batt_drain_start = 0;
+		return rc;
+	}
+
+	/*
+	 * The charger reports charging whenever input is present and the
+	 * charge path is enabled, even if the input current has collapsed
+	 * (e.g. a stuck PD contract) and the battery is draining. Report
+	 * discharging once the drain has lasted long enough.
+	 */
+	if (smblib_get_prop_from_bms(chg, POWER_SUPPLY_PROP_CURRENT_NOW,
+				&ibat) < 0 || ibat.intval < BATT_DRAIN_THRESH_UA) {
+		chg->batt_drain_start = 0;
+		return rc;
+	}
+
+	if (!chg->batt_drain_start) {
+		chg->batt_drain_start = jiffies ?: 1;
+		return rc;
+	}
+
+	if (time_after(jiffies, chg->batt_drain_start +
+				msecs_to_jiffies(BATT_DRAIN_DELAY_MS)))
+		val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+
+	return rc;
+}
+
+static int __smblib_get_prop_batt_status(struct smb_charger *chg,
 				union power_supply_propval *val)
 {
 	union power_supply_propval pval = {0, };
