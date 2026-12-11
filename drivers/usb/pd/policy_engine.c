@@ -228,6 +228,7 @@ static void *usbpd_ipc_log;
 /* Timeouts (in ms) */
 #define ERROR_RECOVERY_TIME	25
 #define SENDER_RESPONSE_TIME	26
+#define MAX_REQUEST_STALLS	3
 #define SINK_WAIT_CAP_TIME	500
 #define PS_TRANSITION_TIME	450
 #define SRC_CAP_TIME		120
@@ -445,6 +446,7 @@ struct usbpd {
 	bool			in_pr_swap;
 	bool			pd_phy_opened;
 	bool			send_request;
+	int			request_stalls;
 	struct completion	is_ready;
 	struct completion	tx_chunk_request;
 	u8			next_tx_chunk;
@@ -732,6 +734,7 @@ static inline void pd_reset_protocol(struct usbpd *pd)
 	memset(pd->rx_msgid, -1, sizeof(pd->rx_msgid));
 	memset(pd->tx_msgid, 0, sizeof(pd->tx_msgid));
 	pd->send_request = false;
+	pd->request_stalls = 0;
 	pd->send_get_status = false;
 	pd->send_pr_swap = false;
 	pd->send_dr_swap = false;
@@ -4256,8 +4259,25 @@ static ssize_t select_pdo_store(struct device *dev,
 			msecs_to_jiffies(1000))) {
 		usbpd_err(&pd->dev, "select_pdo: request timed out\n");
 		ret = -ETIMEDOUT;
+
+		/*
+		 * send_request still set means the state machine never sent
+		 * the Request, e.g. a PD 3.0 source that stopped advertising
+		 * SinkTxOk. Userspace would retry forever with the input
+		 * current held low, so reset the contract after a few stalls.
+		 */
+		if (pd->send_request &&
+		    ++pd->request_stalls >= MAX_REQUEST_STALLS) {
+			usbpd_err(&pd->dev, "select_pdo: %d requests never sent, hard reset\n",
+					pd->request_stalls);
+			pd->send_request = false;
+			pd->request_stalls = 0;
+			usbpd_set_state(pd, PE_SNK_HARD_RESET);
+		}
 		goto out;
 	}
+
+	pd->request_stalls = 0;
 
 	/* determine if request was accepted/rejected */
 	if (pd->selected_pdo != pd->requested_pdo ||
