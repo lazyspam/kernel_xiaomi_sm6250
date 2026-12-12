@@ -282,8 +282,9 @@ release:
         curl -sSf --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file "$z" "${pkg}/${z}"
         echo "--assets-link {\"name\":\"${z}\",\"url\":\"${pkg}/${z}\",\"link_type\":\"package\"}" >> assets.txt
       done
-      pre=$(case "$CI_COMMIT_TAG" in *-*) echo " (pre-release)";; esac)
+      pre=""; case "$CI_COMMIT_TAG" in *-*) pre=" (pre-release)";; esac
       desc=$(printf 'Device: Redmi Note 9 Pro / Note 9S / Poco M2 Pro / Note 9 Pro Max (miatoll)%s\n\n- KSU: BakaSU + SUSFS (%s @ %s)\n- NoKSU: no root\n' "$pre" "$KSU_REPO" "$KSU_REF")
-      args=()
-      while IFS= read -r l; do args+=(--assets-link "${l#--assets-link }"); done < assets.txt
-      release-cli create --name "LazyExec ${CI_COMMIT_TAG}" --tag-name "$CI_COMMIT_TAG" --description "$desc" "${args[@]}"
+      # release-cli's image runs busybox sh: no bash arrays, collect the links in "$@"
+      set --
+      while IFS= read -r l; do set -- "$@" --assets-link "${l#--assets-link }"; done < assets.txt
+      release-cli create --name "LazyExec ${CI_COMMIT_TAG}" --tag-name "$CI_COMMIT_TAG" --description "$desc" "$@"
