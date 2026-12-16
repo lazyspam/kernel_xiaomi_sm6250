@@ -100,10 +100,6 @@
 #include "avc_ss.h"
 
 struct selinux_state selinux_state;
-#ifdef CONFIG_KSU_SUSFS
-extern bool ksu_selinux_hide_running __read_mostly;
-extern int my_setprocattr(const char *name, void *value, size_t size);
-#endif // #ifdef CONFIG_KSU_SUSFS
 
 /* SECMARK reference count */
 static atomic_t selinux_secmark_refcount = ATOMIC_INIT(0);
@@ -238,7 +234,7 @@ static inline u32 task_sid(const struct task_struct *task)
 	return sid;
 }
 
-static int inode_doinit_with_dentry(struct inode *inode, struct dentry *opt_dentry);
+int inode_doinit_with_dentry(struct inode *inode, struct dentry *opt_dentry);
 
 /*
  * Try reloading inode security labels that have been marked as invalid.  The
@@ -1489,7 +1485,8 @@ static int inode_doinit_use_xattr(struct inode *inode, struct dentry *dentry,
 }
 
 /* The inode's security attributes must be initialized before first use. */
-static int inode_doinit_with_dentry(struct inode *inode, struct dentry *opt_dentry)
+/* not static: BakaSU selinux_hide links it when KALLSYMS_ALL is off */
+int inode_doinit_with_dentry(struct inode *inode, struct dentry *opt_dentry)
 {
 	struct superblock_security_struct *sbsec = NULL;
 	struct inode_security_struct *isec = selinux_inode(inode);
@@ -6343,16 +6340,6 @@ abort_change:
 	return error;
 }
 
-#ifdef CONFIG_KSU_SUSFS
-static int handle_selinux_setprocattr(const char *name, void *value, size_t size)
-{
-	if ((likely(!strcmp(name, "current") &&
-				current_uid().val >= 10000 &&
-				ksu_selinux_hide_running)))
-		return my_setprocattr(name, value, size);
-	return selinux_setprocattr(name, value, size);
-}
-#endif // #ifdef CONFIG_KSU_SUSFS
 
 static int selinux_ismaclabel(const char *name)
 {
@@ -6897,11 +6884,7 @@ static struct security_hook_list selinux_hooks[] __lsm_ro_after_init = {
 	LSM_HOOK_INIT(d_instantiate, selinux_d_instantiate),
 
 	LSM_HOOK_INIT(getprocattr, selinux_getprocattr),
-#ifdef CONFIG_KSU_SUSFS
-	LSM_HOOK_INIT(setprocattr, handle_selinux_setprocattr),
-#else
 	LSM_HOOK_INIT(setprocattr, selinux_setprocattr),
-#endif // #ifdef CONFIG_KSU_SUSFS
 
 	LSM_HOOK_INIT(ismaclabel, selinux_ismaclabel),
 	LSM_HOOK_INIT(secctx_to_secid, selinux_secctx_to_secid),
