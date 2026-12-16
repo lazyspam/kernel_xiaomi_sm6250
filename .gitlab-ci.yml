@@ -25,8 +25,8 @@ variables:
     value: ""
     description: "Version (optional, default <branch>-<commit>)"
   KSU_REF:
-    value: "d5e9e025"
-    description: "BakaSU branch, tag or commit (BakaSU main 2026-10-24, susfs build re-enabled)"
+    value: "963810b7"
+    description: "BakaSU branch, tag or commit (BakaSU main 2026-12-15, needs susfs v2.4.0)"
   KSU_DEBUG:
     value: "false"
     options: ["false", "true"]
