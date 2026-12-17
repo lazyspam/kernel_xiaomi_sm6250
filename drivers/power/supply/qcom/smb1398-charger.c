@@ -321,6 +321,8 @@ struct smb1398_chip {
 	bool			in_suspend;
 	bool			six_pin_batt;
 	bool			qc3p5_ffc_batt;
+	bool			usb_present;
+	bool			resume_rerun_needed;
 };
 
 static const struct smb_irq smb_irqs[];
@@ -1193,9 +1195,14 @@ static int smb1398_div2_cp_disable_vote_cb(struct votable *votable,
 {
 	struct smb1398_chip *chip = (struct smb1398_chip *)data;
 	int rc = 0;
+	bool prev_switcher_en = chip->switcher_en;
 
-	if (!is_psy_voter_available(chip) || chip->in_suspend)
+	if (!is_psy_voter_available(chip))
 		return -EAGAIN;
+	if (chip->in_suspend) {
+		chip->resume_rerun_needed = true;
+		return -EAGAIN;
+	}
 
 	rc = smb1398_div2_cp_switcher_en(chip, !disable);
 	if (rc < 0) {
@@ -1208,7 +1215,8 @@ static int smb1398_div2_cp_disable_vote_cb(struct votable *votable,
 		vote(chip->div2_cp_slave_disable_votable, MAIN_DISABLE_VOTER,
 				!!disable ? true : false, 0);
 
-	if (chip->div2_cp_master_psy)
+	if (chip->div2_cp_master_psy &&
+	    (READ_ONCE(chip->usb_present) || chip->switcher_en || prev_switcher_en))
 		power_supply_changed(chip->div2_cp_master_psy);
 
 	return 0;
@@ -1262,8 +1270,12 @@ static int smb1398_div2_cp_ilim_vote_cb(struct votable *votable,
 	struct smb1398_chip *chip = (struct smb1398_chip *)data;
 	union power_supply_propval pval = {0};
 	int rc = 0, max_ilim_ua;
-	if (!is_psy_voter_available(chip) || chip->in_suspend)
+	if (!is_psy_voter_available(chip))
 		return -EAGAIN;
+	if (chip->in_suspend) {
+		chip->resume_rerun_needed = true;
+		return -EAGAIN;
+	}
 
 	if (!client)
 		return -EINVAL;
@@ -1310,8 +1322,9 @@ static int smb1398_div2_cp_ilim_vote_cb(struct votable *votable,
 		vote(chip->div2_cp_disable_votable, ILIM_VOTER, false, 0);
 	}
 
-	/* Notify userspace ILIM changed */
-	if (chip->div2_cp_master_psy)
+	/* Notify userspace ILIM changed only while charger or switcher is active */
+	if (chip->div2_cp_master_psy &&
+	    (READ_ONCE(chip->usb_present) || chip->switcher_en))
 		power_supply_changed(chip->div2_cp_master_psy);
 
 	return 0;
@@ -1526,7 +1539,7 @@ static int smb1390_get_fastcharge_mode(struct smb1398_chip *chip)
 		pr_err("Couldn't write fastcharge mode:%d\n", rc);
 		return rc;
 	}
-	pr_err("pval.intval: %d\n", pval.intval);
+	dev_dbg(chip->dev, "pval.intval: %d\n", pval.intval);
 
 	return pval.intval;
 }
@@ -1555,6 +1568,8 @@ static void smb1398_status_change_work(struct work_struct *work)
 	 */
 	rc = power_supply_get_property(chip->usb_psy,
 			POWER_SUPPLY_PROP_PRESENT, &pval);
+	if (!rc)
+		WRITE_ONCE(chip->usb_present, !!pval.intval);
 	if (!rc && !pval.intval &&
 	    is_client_vote_enabled(chip->div2_cp_disable_votable, SRC_VOTER))
 		goto out;
@@ -1704,7 +1719,7 @@ static void smb1398_status_change_work(struct work_struct *work)
 					chip->taper_work_running = true;
 					queue_work(system_long_wq,
 						&chip->taper_work);
-					pr_err("start taper_work\n");
+					dev_dbg(chip->dev, "start taper_work\n");
 				}
 			}
 		}
@@ -1722,6 +1737,12 @@ static int smb1398_notifier_cb(struct notifier_block *nb,
 	unsigned long flags;
 
 	if (event != PSY_EVENT_PROP_CHANGED)
+		return NOTIFY_OK;
+
+	if ((strcmp(psy->desc->name, "battery") == 0 ||
+	     strcmp(psy->desc->name, "main") == 0 ||
+	     strcmp(psy->desc->name, "cp_slave") == 0) &&
+	    !READ_ONCE(chip->usb_present))
 		return NOTIFY_OK;
 
 	if (strcmp(psy->desc->name, "battery") == 0 ||
@@ -2418,6 +2439,7 @@ static int smb1398_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	chip->die_temp = -ENODATA;
+	chip->usb_present = true;
 	chip->dev = &pdev->dev;
 	chip->regmap = dev_get_regmap(chip->dev->parent, NULL);
 	if (!chip->regmap) {
@@ -2486,10 +2508,14 @@ static int smb1398_suspend(struct device *dev)
 static int smb1398_resume(struct device *dev)
 {
 	struct smb1398_chip *chip = dev_get_drvdata(dev);
+	bool need_rerun;
 
 	chip->in_suspend = false;
+	need_rerun = chip->resume_rerun_needed;
+	chip->resume_rerun_needed = false;
 
-	if (chip->div2_cp_role == DIV2_CP_MASTER) {
+	if (chip->div2_cp_role == DIV2_CP_MASTER &&
+	    (need_rerun || READ_ONCE(chip->usb_present) || chip->switcher_en)) {
 		rerun_election(chip->div2_cp_ilim_votable);
 		rerun_election(chip->div2_cp_disable_votable);
 	}
