@@ -92,36 +92,71 @@ static unsigned long compute_freq(struct cpu_pmu_stats *cpustats,
 }
 
 #define MAX_COUNT_LIM 0xFFFFFFFFFFFFFFFF
+static inline unsigned long event_delta(struct event_data *event, u64 total)
+{
+	unsigned long ev_count = total - event->prev_count;
+
+	event->prev_count = total;
+	return ev_count;
+}
+
 static inline unsigned long read_event(struct event_data *event)
 {
-	unsigned long ev_count;
 	u64 total, enabled, running;
 
 	if (!event->pevent)
 		return 0;
 
 	total = perf_event_read_value(event->pevent, &enabled, &running);
-	ev_count = total - event->prev_count;
-	event->prev_count = total;
-	return ev_count;
+	return event_delta(event, total);
+}
+
+static void store_counts(int cpu, struct cpu_grp_info *cpu_grp,
+			 unsigned long inst, unsigned long mem,
+			 unsigned long cyc, unsigned long stall, bool has_stall)
+{
+	struct cpu_pmu_stats *cpustats = to_cpustats(cpu_grp, cpu);
+	struct dev_stats *devstats = to_devstats(cpu_grp, cpu);
+
+	devstats->inst_count = inst;
+	devstats->mem_count = mem;
+	devstats->freq = compute_freq(cpustats, cyc);
+	if (has_stall) {
+		stall = min(stall, cyc);
+		devstats->stall_pct = mult_frac(100, stall, cyc);
+	} else {
+		devstats->stall_pct = 100;
+	}
 }
 
 static void read_perf_counters(int cpu, struct cpu_grp_info *cpu_grp)
 {
-	struct cpu_pmu_stats *cpustats = to_cpustats(cpu_grp, cpu);
-	struct dev_stats *devstats = to_devstats(cpu_grp, cpu);
-	unsigned long cyc_cnt, stall_cnt;
+	struct event_data *ev = to_cpustats(cpu_grp, cpu)->events;
+	bool has_stall = ev[STALL_CYC_IDX].pevent;
 
-	devstats->inst_count = read_event(&cpustats->events[INST_IDX]);
-	devstats->mem_count = read_event(&cpustats->events[CM_IDX]);
-	cyc_cnt = read_event(&cpustats->events[CYC_IDX]);
-	devstats->freq = compute_freq(cpustats, cyc_cnt);
-	if (cpustats->events[STALL_CYC_IDX].pevent) {
-		stall_cnt = read_event(&cpustats->events[STALL_CYC_IDX]);
-		stall_cnt = min(stall_cnt, cyc_cnt);
-		devstats->stall_pct = mult_frac(100, stall_cnt, cyc_cnt);
-	} else {
-		devstats->stall_pct = 100;
+	store_counts(cpu, cpu_grp, read_event(&ev[INST_IDX]),
+		     read_event(&ev[CM_IDX]), read_event(&ev[CYC_IDX]),
+		     has_stall ? read_event(&ev[STALL_CYC_IDX]) : 0, has_stall);
+}
+
+struct local_read {
+	struct event_data *ev;
+	u64 total[NUM_EVENTS];
+	int ret;
+};
+
+/* Runs on the CPU that owns the events: one cross-call reads them all. */
+static void read_counters_local(void *info)
+{
+	struct local_read *lr = info;
+	u64 enabled, running;
+	int i;
+
+	lr->ret = 0;
+	for (i = 0; i < NUM_EVENTS && !lr->ret; i++) {
+		if (lr->ev[i].pevent)
+			lr->ret = perf_event_read_local(lr->ev[i].pevent,
+					&lr->total[i], &enabled, &running);
 	}
 }
 
@@ -129,9 +164,31 @@ static unsigned long get_cnt(struct memlat_hwmon *hw)
 {
 	int cpu;
 	struct cpu_grp_info *cpu_grp = to_cpu_grp(hw);
+	struct local_read lr;
+	struct event_data *ev;
 
-	for_each_cpu(cpu, &cpu_grp->cpus)
-		read_perf_counters(cpu, cpu_grp);
+	for_each_cpu(cpu, &cpu_grp->cpus) {
+		ev = to_cpustats(cpu_grp, cpu)->events;
+		lr.ev = ev;
+		/*
+		 * Idle, isolated or offline CPUs keep the per-event path: it
+		 * reads them without waking the CPU. So does any local read
+		 * error, and then no prev_count has been touched yet.
+		 */
+		if (!cpu_online(cpu) || idle_cpu(cpu) || cpu_isolated(cpu) ||
+		    smp_call_function_single(cpu, read_counters_local, &lr, 1) ||
+		    lr.ret) {
+			read_perf_counters(cpu, cpu_grp);
+			continue;
+		}
+
+		store_counts(cpu, cpu_grp,
+			     ev[INST_IDX].pevent ? event_delta(&ev[INST_IDX], lr.total[INST_IDX]) : 0,
+			     ev[CM_IDX].pevent ? event_delta(&ev[CM_IDX], lr.total[CM_IDX]) : 0,
+			     ev[CYC_IDX].pevent ? event_delta(&ev[CYC_IDX], lr.total[CYC_IDX]) : 0,
+			     ev[STALL_CYC_IDX].pevent ? event_delta(&ev[STALL_CYC_IDX], lr.total[STALL_CYC_IDX]) : 0,
+			     ev[STALL_CYC_IDX].pevent);
+	}
 
 	return 0;
 }
