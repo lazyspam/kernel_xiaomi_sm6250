@@ -4244,7 +4244,7 @@ static long get_nr_to_scan(struct lruvec *lruvec, struct scan_control *sc, int s
 	return walk_mm_list(lruvec, max_seq, sc, swappiness, NULL) ? nr_to_scan : 0;
 }
 
-static unsigned long lru_gen_min_ttl_ms;
+static unsigned long lru_gen_min_ttl_ms = 2000;
 
 /* protect the working set: the oldest generations must have lived for min_ttl_ms */
 static bool lru_gen_ttl_protected(struct lruvec *lruvec, struct scan_control *sc, int swappiness)
