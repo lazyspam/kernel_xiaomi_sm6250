@@ -24,6 +24,7 @@
 #include <linux/device.h>
 #include <linux/genhd.h>
 #include <linux/highmem.h>
+#include <linux/mm.h>
 #include <linux/slab.h>
 #include <linux/backing-dev.h>
 #include <linux/string.h>
@@ -1827,6 +1828,18 @@ static ssize_t disksize_store(struct device *dev,
 	}
 
 	disksize = PAGE_ALIGN(disksize);
+	/*
+	 * Keep zram0 at a balanced 5 GiB LZ4 floor on >=5 GiB RAM devices (0
+	 * physical RAM until swapped) while protecting 4 GiB variants.
+	 */
+	if (zram->disk->first_minor == 0 &&
+	    totalram_pages >= (4500UL << (20 - PAGE_SHIFT)) &&
+	    disksize >= (1ULL << 30) &&
+	    disksize < (5ULL << 30)) {
+		pr_info("zram0: raising disksize floor from %llu to %llu bytes\n",
+			disksize, 5ULL << 30);
+		disksize = 5ULL << 30;
+	}
 	if (!zram_meta_alloc(zram, disksize)) {
 		err = -ENOMEM;
 		goto out_unlock;
