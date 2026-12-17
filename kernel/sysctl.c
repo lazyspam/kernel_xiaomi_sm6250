@@ -1601,6 +1601,33 @@ static struct ctl_table kern_table[] = {
 	{ }
 };
 
+static int proc_dirty_expire_handler(struct ctl_table *table, int write,
+				     void __user *buffer, size_t *lenp,
+				     loff_t *ppos)
+{
+	int val, rc;
+	struct ctl_table tmp;
+
+	if (!write)
+		return proc_dointvec_minmax(table, write, buffer, lenp, ppos);
+
+	/*
+	 * Accept init.rc (200) and init.target.rc (3000) cleanly while clamping
+	 * the effective dirty_expire_centisecs to 2..5s for bounded UFS flushes.
+	 */
+	val = READ_ONCE(dirty_expire_interval);
+	tmp = *table;
+	tmp.data = &val;
+	tmp.maxlen = sizeof(val);
+	rc = proc_dointvec_minmax(&tmp, write, buffer, lenp, ppos);
+	if (rc)
+		return rc;
+
+	val = clamp(val, 200, 500);
+	WRITE_ONCE(dirty_expire_interval, (unsigned int)val);
+	return 0;
+}
+
 static struct ctl_table vm_table[] = {
 	{
 		.procname	= "overcommit_memory",
@@ -1702,7 +1729,7 @@ static struct ctl_table vm_table[] = {
 		.data		= &dirty_expire_interval,
 		.maxlen		= sizeof(dirty_expire_interval),
 		.mode		= 0644,
-		.proc_handler	= proc_dointvec_minmax,
+		.proc_handler	= proc_dirty_expire_handler,
 		.extra1		= &zero,
 	},
 	{
