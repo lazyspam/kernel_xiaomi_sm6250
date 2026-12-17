@@ -70,6 +70,7 @@
 #include <linux/nmi.h>
 #include <linux/khugepaged.h>
 #include <linux/psi.h>
+#include <linux/wait.h>
 
 #include <asm/sections.h>
 #include <asm/tlbflush.h>
@@ -319,7 +320,14 @@ compound_page_dtor * const compound_page_dtors[] = {
  */
 int min_free_kbytes = 1024;
 int user_min_free_kbytes = -1;
-int watermark_scale_factor = 20;
+/*
+ * Keep a ~112 MB kswapd hysteresis band on 5.6 GiB RAM even when Android
+ * userspace writes 1 alongside extra_free_kbytes, giving kswapd async runway
+ * during bursty allocations while keeping WMARK_LOW lean (~31 MB) for lmkd.
+ */
+#define DEFAULT_WATERMARK_SCALE_FACTOR 200
+#define VENDOR_DISABLE_WSF_THRESHOLD 10
+int watermark_scale_factor = DEFAULT_WATERMARK_SCALE_FACTOR;
 
 /*
  * Extra memory for the system to try freeing. Used to temporarily
@@ -3342,6 +3350,25 @@ try_this_zone:
 				gfp_mask, alloc_flags, ac->migratetype);
 		if (page) {
 			prep_new_page(page, order, gfp_mask, alloc_flags);
+
+			/*
+			 * Early kswapd wakeup cushion: wake sleeping kswapd
+			 * once free pages dip below the midpoint between
+			 * WMARK_LOW and WMARK_HIGH. Lets kswapd start reclaiming
+			 * Inactive(file) before allocation bursts breach
+			 * WMARK_LOW and trigger premature lmkd kills, while
+			 * keeping /proc/zoneinfo WMARK_LOW unchanged.
+			 */
+			if (unlikely((alloc_flags & ALLOC_WMARK_MASK) == ALLOC_WMARK_LOW &&
+				     (gfp_mask & __GFP_KSWAPD_RECLAIM) &&
+				     waitqueue_active(&zone->zone_pgdat->kswapd_wait))) {
+				unsigned long low = low_wmark_pages(zone);
+				unsigned long high = high_wmark_pages(zone);
+				unsigned long early_mark = low + ((high - low) >> 1);
+
+				if (zone_page_state(zone, NR_FREE_PAGES) < early_mark)
+					wakeup_kswapd(zone, order, ac_classzone_idx(ac));
+			}
 
 			/*
 			 * If this is a high-order atomic allocation then check
@@ -7308,10 +7335,21 @@ static void __setup_per_zone_wmarks(void)
 			    mult_frac(zone->managed_pages,
 				      watermark_scale_factor, 10000));
 
-		zone->watermark[WMARK_LOW]  = min_wmark_pages(zone) +
-					low + min;
-		zone->watermark[WMARK_HIGH] = min_wmark_pages(zone) +
-					low + min * 2;
+		/*
+		 * Decouple WMARK_LOW from watermark_scale_factor when Android's
+		 * extra_free_kbytes already reserves a low-watermark cushion,
+		 * avoiding double-stacking that inflates WMARK_LOW (~95 MB) and
+		 * triggers premature lmkd kills while preserving the full
+		 * watermark_scale_factor kswapd runway between LOW and HIGH.
+		 */
+		if (low)
+			zone->watermark[WMARK_LOW] = min_wmark_pages(zone) +
+						     mult_frac(low, 5, 10) +
+						     (min >> 4);
+		else
+			zone->watermark[WMARK_LOW] = min_wmark_pages(zone) +
+						     (min >> 1);
+		zone->watermark[WMARK_HIGH] = zone->watermark[WMARK_LOW] + min;
 
 		spin_unlock_irqrestore(&zone->lock, flags);
 	}
@@ -7417,14 +7455,28 @@ int min_free_kbytes_sysctl_handler(struct ctl_table *table, int write,
 int watermark_scale_factor_sysctl_handler(struct ctl_table *table, int write,
 		void *buffer, size_t *length, loff_t *ppos)
 {
-	int rc;
+	int val, rc;
+	struct ctl_table tmp;
 
-	rc = proc_dointvec_minmax(table, write, buffer, length, ppos);
+	if (!write)
+		return proc_dointvec_minmax(table, write, buffer, length, ppos);
+
+	/*
+	 * Accept 1..1000 cleanly so vendor post-boot scripts (echo 1) do not
+	 * fail, restoring DEFAULT_WATERMARK_SCALE_FACTOR when vendor init tries
+	 * to disable wsf (<10) while permitting intentional 10..1000 tuning.
+	 */
+	val = READ_ONCE(watermark_scale_factor);
+	tmp = *table;
+	tmp.data = &val;
+	rc = proc_dointvec_minmax(&tmp, write, buffer, length, ppos);
 	if (rc)
 		return rc;
 
-	if (write)
-		setup_per_zone_wmarks();
+	if (val < VENDOR_DISABLE_WSF_THRESHOLD)
+		val = DEFAULT_WATERMARK_SCALE_FACTOR;
+	WRITE_ONCE(watermark_scale_factor, val);
+	setup_per_zone_wmarks();
 
 	return 0;
 }
