@@ -1021,7 +1021,7 @@ static bool suitable_migration_source(struct compact_control *cc,
 {
 	int block_mt;
 
-	if ((cc->mode != MIGRATE_ASYNC) || !cc->direct_compaction)
+	if ((cc->mode != MIGRATE_ASYNC) || (!cc->direct_compaction && !cc->proactive))
 		return true;
 
 	block_mt = get_pageblock_migratetype(page);
@@ -1310,6 +1310,14 @@ static isolate_migrate_t isolate_migratepages(struct zone *zone,
 	return cc->nr_migratepages ? ISOLATE_SUCCESS : ISOLATE_NONE;
 }
 
+#define PROACTIVE_COMPACT_ORDER		pageblock_order
+#define COMPACT_PROACTIVE_BASE_MS	2000U
+#define COMPACT_PROACTIVE_MAX_MS	32000U
+#define PROACTIVE_MAX_MIGRATE_SCAN	4096UL
+#define PROACTIVE_MAX_FREE_SCAN		16384UL
+
+static unsigned int fragmentation_score_zone(struct zone *zone);
+
 /*
  * order == -1 is expected when compacting via
  * /proc/sys/vm/compact_memory
@@ -1346,6 +1354,27 @@ static enum compact_result __compact_finished(struct zone *zone,
 			return COMPACT_COMPLETE;
 		else
 			return COMPACT_PARTIAL_SKIPPED;
+	}
+
+	if (cc->proactive) {
+		unsigned long wmark_low = low_wmark_pages(zone);
+		unsigned long wmark_high = high_wmark_pages(zone);
+		unsigned long wmark_abort = wmark_low +
+			((wmark_high > wmark_low) ?
+			 ((wmark_high - wmark_low) >> 1) : 0);
+
+		if (cc->total_migrate_scanned >= cc->proactive_max_scan ||
+		    cc->total_free_scanned >= PROACTIVE_MAX_FREE_SCAN)
+			return COMPACT_COMPLETE;
+		if (!zone_watermark_ok(zone, 0,
+				       max_t(unsigned long, wmark_abort,
+					     wmark_low +
+					     compact_gap(PROACTIVE_COMPACT_ORDER)),
+				       cc->classzone_idx, 0))
+			return COMPACT_CONTENDED;
+		if (fragmentation_score_zone(zone) <= cc->proactive_target)
+			return COMPACT_SUCCESS;
+		return COMPACT_CONTINUE;
 	}
 
 	if (is_via_compact_memory(cc->order))
@@ -1549,6 +1578,7 @@ static enum compact_result compact_zone(struct zone *zone, struct compact_contro
 	unsigned long start_pfn = zone->zone_start_pfn;
 	unsigned long end_pfn = zone_end_pfn(zone);
 	const bool sync = cc->mode != MIGRATE_ASYNC;
+	unsigned long last_drain_scanned = 0;
 
 	/*
 	 * These counters track activities during zone compaction.  Initialize
@@ -1685,11 +1715,52 @@ check_drain:
 				/* No more flushing until we migrate again */
 				cc->last_migrated_pfn = 0;
 			}
+		} else if (cc->proactive &&
+			   cc->total_migrate_scanned - last_drain_scanned >= 64UL) {
+			int cpu = get_cpu();
+
+			lru_add_drain_cpu(cpu);
+			drain_local_pages(zone);
+			put_cpu();
+			last_drain_scanned = cc->total_migrate_scanned;
 		}
 
 	}
 
 out:
+	if (cc->proactive && cc->total_migrate_scanned > last_drain_scanned) {
+		int cpu = get_cpu();
+
+		lru_add_drain_cpu(cpu);
+		drain_local_pages(zone);
+		put_cpu();
+	}
+
+	/*
+	 * Persist scanner cursors across budgeted proactive passes when the
+	 * scanners have not met yet, so subsequent passes continue advancing
+	 * through the zone instead of rescanning the same tail PFNs.
+	 */
+	if (cc->proactive && !compact_scanners_met(cc)) {
+		if (cc->migrate_pfn >= start_pfn && cc->migrate_pfn < end_pfn) {
+			unsigned long migrate_pfn =
+				pageblock_start_pfn(cc->migrate_pfn);
+
+			if (migrate_pfn >= start_pfn &&
+			    migrate_pfn > zone->compact_cached_migrate_pfn[0])
+				zone->compact_cached_migrate_pfn[0] =
+					migrate_pfn;
+		}
+		if (cc->free_pfn >= start_pfn && cc->free_pfn < end_pfn) {
+			unsigned long free_pfn =
+				pageblock_start_pfn(cc->free_pfn);
+
+			if (free_pfn >= start_pfn &&
+			    free_pfn < zone->compact_cached_free_pfn)
+				zone->compact_cached_free_pfn = free_pfn;
+		}
+	}
+
 	/*
 	 * Release free pages and update where the free scanner should restart,
 	 * so we don't leave any returned pages behind in the next attempt.
@@ -1916,6 +1987,175 @@ void compaction_unregister_node(struct node *node)
 }
 #endif /* CONFIG_SYSFS && CONFIG_NUMA */
 
+/*
+ * Gentle budgeted proactive compaction for mobile multitasking:
+ * use pageblock_order (order-3 / 32 KiB on non-HUGETLB Android ARM64) so
+ * Buddy order-3 movable blocks stay populated under scroll/launch bursts
+ * without wasting kcompactd scans chasing order-4 across 32 KiB pageblocks,
+ * blocking direct reclaim, inflating PSI memstall, or waking Deep Sleep.
+ */
+int sysctl_compaction_proactiveness = 25;
+
+static unsigned int fragmentation_score_zone(struct zone *zone)
+{
+	unsigned long free_pages = zone_page_state(zone, NR_FREE_PAGES);
+	unsigned long suitable_pages = 0;
+	unsigned int order;
+
+	if (!free_pages)
+		return 0;
+
+	for (order = PROACTIVE_COMPACT_ORDER; order < MAX_ORDER; order++)
+		suitable_pages += zone->free_area[order].nr_free << order;
+
+	if (suitable_pages >= free_pages)
+		return 0;
+
+	return (unsigned int)(((free_pages - suitable_pages) * 100UL) /
+			      free_pages);
+}
+
+static unsigned int fragmentation_score_node(pg_data_t *pgdat)
+{
+	unsigned long managed_total = 0;
+	unsigned int score = 0;
+	int zoneid;
+
+	for (zoneid = 0; zoneid < MAX_NR_ZONES; zoneid++) {
+		struct zone *zone = &pgdat->node_zones[zoneid];
+
+		if (!populated_zone(zone))
+			continue;
+		managed_total += zone->managed_pages;
+	}
+
+	if (!managed_total)
+		return 0;
+
+	for (zoneid = 0; zoneid < MAX_NR_ZONES; zoneid++) {
+		struct zone *zone = &pgdat->node_zones[zoneid];
+
+		if (!populated_zone(zone))
+			continue;
+		score += mult_frac(fragmentation_score_zone(zone),
+				   zone->managed_pages, managed_total);
+	}
+
+	return min(score, 100U);
+}
+
+/*
+ * Run at most one non-blocking MIGRATE_ASYNC budgeted pass per populated zone
+ * when node external fragmentation exceeds the high threshold (100 - p + 10)
+ * until it drops back below the low threshold (100 - p).
+ * Returns true only when fragmentation strictly improved and remains above
+ * wmark_low (signalling kcompactd to stay at base interval instead of backing off).
+ */
+static bool proactive_compact_node(pg_data_t *pgdat, bool *active)
+{
+	int proactiveness = clamp(READ_ONCE(sysctl_compaction_proactiveness),
+				  0, 100);
+	unsigned int wmark_low, wmark_high, score, new_score;
+	int zoneid;
+
+	if (!proactiveness) {
+		*active = false;
+		return false;
+	}
+
+	wmark_low = 100U - (unsigned int)proactiveness;
+	wmark_high = min(wmark_low + 10U, 100U);
+	score = fragmentation_score_node(pgdat);
+
+	if (score <= wmark_low) {
+		*active = false;
+		return false;
+	}
+
+	if (score > wmark_high)
+		*active = true;
+
+	if (!*active)
+		return false;
+
+	for (zoneid = 0; zoneid < MAX_NR_ZONES; zoneid++) {
+		struct zone *zone = &pgdat->node_zones[zoneid];
+		enum compact_result status;
+		struct compact_control cc = {
+			.order = -1,
+			.classzone_idx = zoneid,
+			.mode = MIGRATE_ASYNC,
+			.ignore_skip_hint = false,
+			.whole_zone = false,
+			.direct_compaction = false,
+			.proactive = true,
+			.proactive_target = wmark_low,
+			.proactive_max_scan = PROACTIVE_MAX_MIGRATE_SCAN,
+			.gfp_mask = GFP_HIGHUSER_MOVABLE,
+		};
+
+		if (!populated_zone(zone))
+			continue;
+
+		if (kthread_should_stop())
+			return false;
+
+		/* Never compete with kswapd while free pages are below WMARK_HIGH. */
+		if (!zone_watermark_ok(zone, 0,
+				       max_t(unsigned long,
+					     high_wmark_pages(zone),
+					     low_wmark_pages(zone) +
+					     compact_gap(PROACTIVE_COMPACT_ORDER)),
+				       zoneid, 0))
+			continue;
+
+		if (fragmentation_score_zone(zone) <= wmark_low)
+			continue;
+
+		cc.zone = zone;
+		status = compact_zone(zone, &cc);
+		if (status == COMPACT_PARTIAL_SKIPPED &&
+		    cc.total_migrate_scanned == 0)
+			__reset_isolation_suitable(zone);
+
+		count_compact_events(KCOMPACTD_MIGRATE_SCANNED,
+				     cc.total_migrate_scanned);
+		count_compact_events(KCOMPACTD_FREE_SCANNED,
+				     cc.total_free_scanned);
+
+		VM_BUG_ON(!list_empty(&cc.freepages));
+		VM_BUG_ON(!list_empty(&cc.migratepages));
+	}
+
+	new_score = fragmentation_score_node(pgdat);
+	if (new_score <= wmark_low) {
+		*active = false;
+		return false;
+	}
+
+	return new_score < score;
+}
+
+int compaction_proactiveness_sysctl_handler(struct ctl_table *table, int write,
+		void __user *buffer, size_t *length, loff_t *ppos)
+{
+	int ret;
+
+	ret = proc_dointvec_minmax(table, write, buffer, length, ppos);
+	if (!ret && write && READ_ONCE(sysctl_compaction_proactiveness) > 0) {
+		int nid;
+
+		for_each_online_node(nid) {
+			pg_data_t *pgdat = NODE_DATA(nid);
+
+			if (pgdat && pgdat->kcompactd)
+				wake_up_interruptible(&pgdat->kcompactd_wait);
+		}
+	}
+
+	return ret;
+}
+
 static inline bool kcompactd_work_requested(pg_data_t *pgdat)
 {
 	return pgdat->kcompactd_max_order > 0 || kthread_should_stop();
@@ -2043,8 +2283,10 @@ void wakeup_kcompactd(pg_data_t *pgdat, int order, int classzone_idx)
  */
 static int kcompactd(void *p)
 {
-	pg_data_t *pgdat = (pg_data_t*)p;
+	pg_data_t *pgdat = (pg_data_t *)p;
 	struct task_struct *tsk = current;
+	unsigned int proactive_delay_ms = COMPACT_PROACTIVE_BASE_MS;
+	bool proactive_active = false;
 
 	const struct cpumask *cpumask = cpumask_of_node(pgdat->node_id);
 
@@ -2058,11 +2300,49 @@ static int kcompactd(void *p)
 
 	while (!kthread_should_stop()) {
 		unsigned long pflags;
+		int proactiveness = READ_ONCE(sysctl_compaction_proactiveness);
 
 		trace_mm_compaction_kcompactd_sleep(pgdat->node_id);
-		wait_event_freezable(pgdat->kcompactd_wait,
-				kcompactd_work_requested(pgdat));
+		if (proactiveness > 0) {
+			long ret;
 
+			ret = wait_event_freezable_timeout(
+				pgdat->kcompactd_wait,
+				kcompactd_work_requested(pgdat),
+				msecs_to_jiffies(proactive_delay_ms));
+			if (kthread_should_stop())
+				break;
+			if (ret < 0)
+				continue;
+			if (!ret && !kcompactd_work_requested(pgdat)) {
+				/*
+				 * Proactive compaction is optional background
+				 * maintenance: keep it outside psi_memstall so
+				 * it never inflates PSI_MEM or trips lmkd.
+				 */
+				if (proactive_compact_node(pgdat,
+							   &proactive_active))
+					proactive_delay_ms =
+						COMPACT_PROACTIVE_BASE_MS;
+				else
+					proactive_delay_ms = min(
+						proactive_delay_ms * 2U,
+						COMPACT_PROACTIVE_MAX_MS);
+				continue;
+			}
+		} else {
+			proactive_active = false;
+			proactive_delay_ms = COMPACT_PROACTIVE_BASE_MS;
+			wait_event_freezable(pgdat->kcompactd_wait,
+				kcompactd_work_requested(pgdat) ||
+				READ_ONCE(sysctl_compaction_proactiveness) > 0);
+			if (kthread_should_stop())
+				break;
+			if (!kcompactd_work_requested(pgdat))
+				continue;
+		}
+
+		/* Reactive kcompactd wakeups preserve proactive exponential backoff. */
 		psi_memstall_enter(&pflags);
 		kcompactd_do_work(pgdat);
 		psi_memstall_leave(&pflags);
