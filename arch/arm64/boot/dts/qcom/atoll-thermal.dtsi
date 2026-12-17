@@ -1138,55 +1138,99 @@
 		wake-capable-sensor;
 		trips {
 			skin_modem_trip0: modem-trip0 {
+				temperature = <45000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
+			skin_gold_trip0: gold-trip0 {
+				temperature = <45000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+
+			skin_gpu_trip0: gpu-trip0 {
 				temperature = <46000>;
-				hysteresis = <4000>;
+				hysteresis = <1000>;
 				type = "passive";
 			};
 
-			skin_gold_trip: gold-trip {
+			skin_gold_trip1: gold-trip1 {
 				temperature = <47000>;
-				hysteresis = <0>;
+				hysteresis = <1000>;
 				type = "passive";
 			};
 
-			skin_modem_trip1_hvx_gpu: modem-trip1-hvx-gpu {
+			skin_modem_trip1_hvx: modem-trip1-hvx {
+				temperature = <47000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+
+			skin_silver_trip: silver-trip {
 				temperature = <48000>;
-				hysteresis = <4000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+
+			skin_gpu_trip1: gpu-trip1 {
+				temperature = <48000>;
+				hysteresis = <2000>;
 				type = "passive";
 			};
 
 			skin_modem_trip2: modem-trip2 {
 				temperature = <50000>;
-				hysteresis = <4000>;
-				type = "passive";
-			};
-
-			skin_silver_trip: silver-trip {
-				temperature = <50000>;
-				hysteresis = <0>;
+				hysteresis = <3000>;
 				type = "passive";
 			};
 
 			skin_modem_trip3: modem-trip3 {
-				temperature = <58000>;
+				temperature = <54000>;
 				hysteresis = <4000>;
 				type = "passive";
 			};
 		};
 
 		cooling-maps {
-			skin_cpu6 {
-				trip = <&skin_gold_trip>;
+			skin_cpu6_stage1 {
+				trip = <&skin_gold_trip0>;
 				cooling-device =
-					/* throttle from fmax to 1708800KHz */
+					/* stage 1: throttle from fmax to 1996800KHz */
 					<&CPU6 THERMAL_NO_LIMIT
-						(THERMAL_MAX_LIMIT-7)>;
+						(THERMAL_MAX_LIMIT-10)>;
 			};
-			skin_cpu7 {
-				trip = <&skin_gold_trip>;
+			skin_cpu7_stage1 {
+				trip = <&skin_gold_trip0>;
 				cooling-device =
 					<&CPU7 THERMAL_NO_LIMIT
+						(THERMAL_MAX_LIMIT-10)>;
+			};
+			skin_cpu6_stage2 {
+				trip = <&skin_gold_trip1>;
+				cooling-device =
+					/* stage 2: throttle to 1708800KHz */
+					<&CPU6 (THERMAL_MAX_LIMIT-10)
 						(THERMAL_MAX_LIMIT-7)>;
+			};
+			skin_cpu7_stage2 {
+				trip = <&skin_gold_trip1>;
+				cooling-device =
+					<&CPU7 (THERMAL_MAX_LIMIT-10)
+						(THERMAL_MAX_LIMIT-7)>;
+			};
+			skin_cpu6_stage3 {
+				trip = <&skin_modem_trip2>;
+				cooling-device =
+					/* stage 3 (50C emergency): throttle to 1267200KHz */
+					<&CPU6 (THERMAL_MAX_LIMIT-7)
+						(THERMAL_MAX_LIMIT-5)>;
+			};
+			skin_cpu7_stage3 {
+				trip = <&skin_modem_trip2>;
+				cooling-device =
+					<&CPU7 (THERMAL_MAX_LIMIT-7)
+						(THERMAL_MAX_LIMIT-5)>;
 			};
 			skin_cpu0 {
 				trip = <&skin_silver_trip>;
@@ -1219,10 +1263,51 @@
 				cooling-device = <&CPU5 THERMAL_NO_LIMIT
 						(THERMAL_MAX_LIMIT-7)>;
 			};
+			skin_cpu0_stage2 {
+				trip = <&skin_modem_trip2>;
+				/* stage 2 (50C emergency): throttle to 1248000KHz */
+				cooling-device = <&CPU0 (THERMAL_MAX_LIMIT-7)
+						(THERMAL_MAX_LIMIT-5)>;
+			};
+			skin_cpu1_stage2 {
+				trip = <&skin_modem_trip2>;
+				cooling-device = <&CPU1 (THERMAL_MAX_LIMIT-7)
+						(THERMAL_MAX_LIMIT-5)>;
+			};
+			skin_cpu2_stage2 {
+				trip = <&skin_modem_trip2>;
+				cooling-device = <&CPU2 (THERMAL_MAX_LIMIT-7)
+						(THERMAL_MAX_LIMIT-5)>;
+			};
+			skin_cpu3_stage2 {
+				trip = <&skin_modem_trip2>;
+				cooling-device = <&CPU3 (THERMAL_MAX_LIMIT-7)
+						(THERMAL_MAX_LIMIT-5)>;
+			};
+			skin_cpu4_stage2 {
+				trip = <&skin_modem_trip2>;
+				cooling-device = <&CPU4 (THERMAL_MAX_LIMIT-7)
+						(THERMAL_MAX_LIMIT-5)>;
+			};
+			skin_cpu5_stage2 {
+				trip = <&skin_modem_trip2>;
+				cooling-device = <&CPU5 (THERMAL_MAX_LIMIT-7)
+						(THERMAL_MAX_LIMIT-5)>;
+			};
 			skin_gpu {
-				trip = <&skin_modem_trip1_hvx_gpu>;
+				trip = <&skin_gpu_trip0>;
+				cooling-device = <&msm_gpu (THERMAL_MAX_LIMIT-4)
+						(THERMAL_MAX_LIMIT-4)>;
+			};
+			skin_gpu_stage2 {
+				trip = <&skin_gpu_trip1>;
 				cooling-device = <&msm_gpu (THERMAL_MAX_LIMIT-3)
 						(THERMAL_MAX_LIMIT-3)>;
+			};
+			skin_gpu_stage3 {
+				trip = <&skin_modem_trip2>;
+				cooling-device = <&msm_gpu (THERMAL_MAX_LIMIT-2)
+						(THERMAL_MAX_LIMIT-2)>;
 			};
 			skin_modem_proc0 {
 				trip = <&skin_modem_trip0>;
@@ -1233,7 +1318,7 @@
 				cooling-device = <&modem_proc 3 3>;
 			};
 			skin_modem_pa0 {
-				trip = <&skin_modem_trip1_hvx_gpu>;
+				trip = <&skin_modem_trip1_hvx>;
 				cooling-device = <&modem_pa 1 1>;
 			};
 			skin_modem_pa1 {
@@ -1245,7 +1330,7 @@
 				cooling-device = <&modem_pa 3 3>;
 			};
 			cdsp_cdev1 {
-				trip = <&skin_modem_trip1_hvx_gpu>;
+				trip = <&skin_modem_trip1_hvx>;
 				cooling-device = <&cdsp_sw 4 4>;
 			};
 		};
