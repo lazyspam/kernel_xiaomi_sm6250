@@ -14,3 +14,13 @@ config OPLUS_NANDSWAP_DEBUG
 	help
 	 nandswap debug
 
+
+config OPLUS_HANS
+	bool "ColorOS hans app freezer channel"
+	depends on ANDROID_BINDER_IPC && NETFILTER && CGROUPS
+	default n
+	help
+	  Reports binder calls, fatal signals and network packets aimed at
+	  frozen apps to the ColorOS hans daemon so it can thaw them. Stays
+	  idle until the daemon connects over netlink, so other ROMs are
+	  unaffected.

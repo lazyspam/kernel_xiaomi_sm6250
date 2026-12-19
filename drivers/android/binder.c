@@ -78,6 +78,7 @@
 #include "binder_internal.h"
 #include "binder_trace.h"
 #include "dbitmap.h"
+#include <linux/hans.h>
 
 static HLIST_HEAD(binder_deferred_list);
 static DEFINE_MUTEX(binder_deferred_lock);
@@ -3153,6 +3154,34 @@ static struct binder_node *binder_get_node_refs_for_txn(
 	return target_node;
 }
 
+#ifdef CONFIG_OPLUS_HANS
+/*
+ * The parcel starts with the interface token as UTF-16 after PARCEL_OFFSET
+ * bytes of header; keep the low bytes as the rpc name.
+ */
+static void hans_report_async_binder(struct binder_proc *proc,
+				     struct binder_proc *target_proc,
+				     struct binder_transaction_data *tr)
+{
+	char buf_data[INTERFACETOKEN_BUFF_SIZE];
+	char buf[INTERFACETOKEN_BUFF_SIZE] = {0};
+	size_t size = min_t(size_t, tr->data_size, INTERFACETOKEN_BUFF_SIZE);
+	size_t i = 0, j;
+
+	if (copy_from_user(buf_data, (const void __user *)
+			   (uintptr_t)tr->data.ptr.buffer, size))
+		return;
+
+	for (j = PARCEL_OFFSET; j < size && i < INTERFACETOKEN_BUFF_SIZE - 1 &&
+	     buf_data[j] != '\0'; j += 2)
+		buf[i++] = buf_data[j];
+
+	hans_report(ASYNC_BINDER, task_tgid_nr(proc->tsk),
+		    task_uid(proc->tsk).val, task_tgid_nr(target_proc->tsk),
+		    task_uid(target_proc->tsk).val, buf, tr->code);
+}
+#endif
+
 static void binder_transaction(struct binder_proc *proc,
 			       struct binder_thread *thread,
 			       struct binder_transaction_data *tr, int reply,
@@ -3295,6 +3324,18 @@ static void binder_transaction(struct binder_proc *proc,
 			return_error_line = __LINE__;
 			goto err_dead_binder;
 		}
+#ifdef CONFIG_OPLUS_HANS
+		/* sync call into a frozen app: hans thaws it */
+		if (hans_active() && !(tr->flags & TF_ONE_WAY) &&
+		    task_uid(target_proc->tsk).val > MIN_USERAPP_UID &&
+		    proc->pid != target_proc->pid &&
+		    is_frozen_tg(target_proc->tsk))
+			hans_report(SYNC_BINDER, task_tgid_nr(proc->tsk),
+				    task_uid(proc->tsk).val,
+				    task_tgid_nr(target_proc->tsk),
+				    task_uid(target_proc->tsk).val,
+				    "SYNC_BINDER", -1);
+#endif
 		e->to_node = target_node->debug_id;
 		if (security_binder_transaction(proc->cred,
 						target_proc->cred) < 0) {
@@ -3528,6 +3569,14 @@ static void binder_transaction(struct binder_proc *proc,
 		return_error_line = __LINE__;
 		goto err_bad_offset;
 	}
+#ifdef CONFIG_OPLUS_HANS
+	/* async call into a frozen app: report its interface token */
+	if (hans_active() && (tr->flags & TF_ONE_WAY) && target_proc &&
+	    task_uid(target_proc->tsk).val > MIN_USERAPP_UID &&
+	    proc->pid != target_proc->pid &&
+	    is_frozen_tg(target_proc->tsk))
+		hans_report_async_binder(proc, target_proc, tr);
+#endif
 	off_start_offset = ALIGN(tr->data_size, sizeof(void *));
 	buffer_offset = off_start_offset;
 	off_end_offset = off_start_offset + tr->offsets_size;
@@ -6403,6 +6452,63 @@ int binder_state_show(struct seq_file *m, void *unused)
 
 	return 0;
 }
+
+#ifdef CONFIG_OPLUS_HANS
+/* report a frozen uid that still has binder work queued */
+static bool hans_check_uid_proc_status(struct binder_proc *proc,
+				       enum message_type type)
+{
+	struct binder_thread *thread;
+	struct binder_transaction *t;
+	const char *why = NULL;
+	struct rb_node *n;
+	int uid = -1;
+
+	binder_inner_proc_lock(proc);
+	for (n = rb_first(&proc->threads); n; n = rb_next(n)) {
+		thread = rb_entry(n, struct binder_thread, rb_node);
+		if (!thread->task)
+			continue;
+		uid = task_uid(thread->task).val;
+		if (!binder_worklist_empty_ilocked(&thread->todo)) {
+			why = "FROZEN_TRANS_THREAD";
+			break;
+		}
+		/* incoming call waiting on this thread */
+		t = thread->transaction_stack;
+		if (t) {
+			spin_lock(&t->lock);
+			if (t->to_thread == thread)
+				why = "FROZEN_TRANS_STACK";
+			spin_unlock(&t->lock);
+			if (why)
+				break;
+		}
+	}
+	if (!why && proc->tsk && !binder_worklist_empty_ilocked(&proc->todo)) {
+		uid = task_uid(proc->tsk).val;
+		why = "FROZEN_TRANS_PROC";
+	}
+	binder_inner_proc_unlock(proc);
+
+	if (why)
+		hans_report(type, -1, -1, -1, uid, why, -1);
+	return why != NULL;
+}
+
+void hans_check_frozen_transcation(uid_t uid, enum message_type type)
+{
+	struct binder_proc *proc;
+
+	mutex_lock(&binder_procs_lock);
+	hlist_for_each_entry(proc, &binder_procs, proc_node) {
+		if (proc->tsk && task_uid(proc->tsk).val == uid &&
+		    hans_check_uid_proc_status(proc, type))
+			break;
+	}
+	mutex_unlock(&binder_procs_lock);
+}
+#endif
 
 int binder_stats_show(struct seq_file *m, void *unused)
 {
