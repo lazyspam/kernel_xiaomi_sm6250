@@ -329,7 +329,12 @@ swp_entry_t get_swap_page(struct page *page)
 	 */
 	cache = raw_cpu_ptr(&swp_slots);
 
+#if defined(CONFIG_OPLUS_NANDSWAP)
+	/* nswapoutd allocates from the nandswap device only, not the slot cache */
+	if (check_cache_active() && !current_is_nswapoutd()) {
+#else
 	if (check_cache_active()) {
+#endif
 		mutex_lock(&cache->alloc_lock);
 		if (cache->slots) {
 repeat:
