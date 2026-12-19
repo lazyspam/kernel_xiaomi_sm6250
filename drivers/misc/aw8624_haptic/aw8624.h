@@ -348,6 +348,7 @@ struct aw8624 {
 	int gain;
 	int f0_value;
 	unsigned char level;
+	bool linear_level;
 
 	unsigned char seq[AW8624_SEQUENCER_SIZE];
 	unsigned char loop[AW8624_SEQUENCER_SIZE];

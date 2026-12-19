@@ -1094,8 +1094,9 @@ static int16_t aw8624_haptic_effect_strength(struct aw8624 *aw8624)
 		aw8624->level = 0x30;
 		break;
 	default:
-		/* any other magnitude scales the gain linearly, so a HAL can follow the intensity slider */
-		if (aw8624->play.vmax_mv > 0 && aw8624->play.vmax_mv < 0x7fff)
+		/* opt-in: other magnitudes scale the gain linearly, so a HAL can follow the intensity slider */
+		if (aw8624->linear_level &&
+		    aw8624->play.vmax_mv > 0 && aw8624->play.vmax_mv < 0x7fff)
 			aw8624->level = clamp((aw8624->play.vmax_mv * 0x80 + 0x3fff) / 0x7fff, 1, 0x80);
 		break;
 	}
@@ -2698,9 +2699,10 @@ static int aw8624_haptics_upload_effect(struct input_dev *dev,
 		aw8624->effect_id = data[0];
 		VIB_DEBUG("aw8624->effect_id =%d", aw8624->effect_id);
 		play->vmax_mv = effect->u.periodic.magnitude;	/*vmax level */
-		/* gain_flag pins the three legacy strengths to full level; other magnitudes pass through */
+		/* gain_flag pins taps to full level; with linear_level only the legacy strengths are pinned */
 		if (aw8624->info.gain_flag == 1 &&
-		    (play->vmax_mv == 0 ||
+		    (!aw8624->linear_level ||
+		     play->vmax_mv == 0 ||
 		     play->vmax_mv == AW8624_MEDIUM_MAGNITUDE ||
 		     play->vmax_mv == AW8624_STRONG_MAGNITUDE))
 			play->vmax_mv = AW8624_LIGHT_MAGNITUDE;
@@ -3925,6 +3927,34 @@ static DEVICE_ATTR(osc_cali, S_IWUSR | S_IRUGO, aw8624_osc_cali_show, aw8624_osc
 static DEVICE_ATTR(f0_save, S_IWUSR | S_IRUGO, aw8624_f0_save_show, aw8624_f0_save_store);
 static DEVICE_ATTR(osc_save, S_IWUSR | S_IRUGO, aw8624_osc_save_show, aw8624_osc_save_store);
 
+/* off by default so other HALs keep the stock strength handling */
+static ssize_t aw8624_linear_level_show(struct device *dev,
+					struct device_attribute *attr, char *buf)
+{
+	struct aw8624 *aw8624 = dev_get_drvdata(dev);
+
+	return snprintf(buf, PAGE_SIZE, "%d\n", aw8624->linear_level);
+}
+
+static ssize_t aw8624_linear_level_store(struct device *dev,
+					 struct device_attribute *attr,
+					 const char *buf, size_t count)
+{
+	struct aw8624 *aw8624 = dev_get_drvdata(dev);
+	bool val;
+	int rc = kstrtobool(buf, &val);
+
+	if (rc < 0)
+		return rc;
+	mutex_lock(&aw8624->lock);
+	aw8624->linear_level = val;
+	mutex_unlock(&aw8624->lock);
+	return count;
+}
+
+static DEVICE_ATTR(linear_level, 0644, aw8624_linear_level_show,
+		   aw8624_linear_level_store);
+
 static struct attribute *aw8624_vibrator_attributes[] = {
 	&dev_attr_reg.attr,
 	&dev_attr_ram.attr,
@@ -3953,6 +3983,7 @@ static struct attribute *aw8624_vibrator_attributes[] = {
 	&dev_attr_osc_cali.attr,
 	&dev_attr_osc_save.attr,
 	&dev_attr_f0_save.attr,
+	&dev_attr_linear_level.attr,
 	NULL
 };
 
