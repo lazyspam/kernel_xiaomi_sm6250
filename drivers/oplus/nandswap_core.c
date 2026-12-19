@@ -59,9 +59,9 @@
 #include <linux/version.h>
 #include "nandswap.h"
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5,4,0)
+/* this 4.14 tree has the 5.4 mm_walk_ops page walk API backported */
+#define NS_PAGEWALK_OPS 1
 #include <linux/pagewalk.h>
-#endif
 
 /*
 #ifdef CONFIG_OPLUS_FEATURE_OF2FS
@@ -69,7 +69,7 @@
 #endif
 */
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5,4,0)
+#if NS_PAGEWALK_OPS
 #define walk_page_range_hook(mm, start, end, walk, rp)	\
 	({								\
 	 int _err = walk_page_range(mm, start, end, walk, rp);	\
@@ -548,7 +548,7 @@ static ssize_t swapin_anon(struct task_struct *task)
 {
 	struct mm_struct *mm;
 	struct vm_area_struct *vma;
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5,4,0)
+#if !NS_PAGEWALK_OPS
 	struct mm_walk walk = {};
 #else
 	const struct mm_walk_ops walk = {
@@ -567,7 +567,7 @@ retry:
 	task_anon = get_mm_counter(mm, MM_ANONPAGES);
 	task_swap = get_mm_counter(mm, MM_SWAPENTS);
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5,4,0)
+#if !NS_PAGEWALK_OPS
 	walk.mm = mm;
 	walk.pmd_entry = swapin_walk_pmd_entry;
 #endif
@@ -589,7 +589,7 @@ retry:
 		if (vma->vm_flags & VM_LOCKED)
 			continue;
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5,4,0)
+#if !NS_PAGEWALK_OPS
 		walk.private = vma;
 #endif
 		err = walk_page_range_hook(mm, vma->vm_start, vma->vm_end,
@@ -687,7 +687,7 @@ static int ns_reclaim_pte(pmd_t *pmd, unsigned long addr,
 	int reclaimed = 0;
 	int reclaim_type = rp->type;
 
-	split_huge_pmd(vma, addr, pmd);
+	split_huge_pmd(vma, pmd, addr);
 	if (pmd_trans_unstable(pmd) || !rp->nr_to_reclaim)
 		return 0;
 cont:
@@ -765,7 +765,7 @@ static ssize_t reclaim_anon(struct task_struct *task)
 {
 	struct mm_struct *mm;
 	struct vm_area_struct *vma;
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5,4,0)
+#if !NS_PAGEWALK_OPS
 	struct mm_walk reclaim_walk = {};
 #else
 	const struct mm_walk_ops reclaim_walk = {
@@ -817,7 +817,7 @@ static ssize_t reclaim_anon(struct task_struct *task)
 	rp.nr_scanned = 0;
 	rp.type = ntask->type;
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5,4,0)
+#if !NS_PAGEWALK_OPS
 	reclaim_walk.mm = mm;
 	reclaim_walk.private = &rp;
 	reclaim_walk.pmd_entry = ns_reclaim_pte;
@@ -990,7 +990,7 @@ static bool drop_swapcache_task(struct task_struct *task)
 {
 	struct mm_struct *mm;
 	struct vm_area_struct *vma;
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5,4,0)
+#if !NS_PAGEWALK_OPS
 	struct mm_walk reclaim_walk = {};
 #else
 	const struct mm_walk_ops reclaim_walk = {
@@ -1038,7 +1038,7 @@ static bool drop_swapcache_task(struct task_struct *task)
 	rp.nr_reclaimed = 0;
 	rp.nr_scanned = 0;
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5,4,0)
+#if !NS_PAGEWALK_OPS
 	reclaim_walk.mm = mm;
 	reclaim_walk.private = &rp;
 	reclaim_walk.pmd_entry = drop_swapcache_pte;
@@ -1195,7 +1195,7 @@ static unsigned long swap_ratio_task(struct task_struct *task, unsigned long typ
 	struct mm_struct *mm;
 	struct vm_area_struct *vma;
 	struct ns_swap_ratio nsr = {};
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5,4,0)
+#if !NS_PAGEWALK_OPS
 	struct mm_walk walk = {};
 #else
 	const struct mm_walk_ops walk = {
@@ -1211,7 +1211,7 @@ static unsigned long swap_ratio_task(struct task_struct *task, unsigned long typ
 	nsr.ram = 0;
 	nsr.type = type;
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5,4,0)
+#if !NS_PAGEWALK_OPS
 	walk.mm = mm;
 	walk.pmd_entry = swap_ratio_pte;
 	walk.private = &nsr;
