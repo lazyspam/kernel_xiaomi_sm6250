@@ -1094,6 +1094,9 @@ static int16_t aw8624_haptic_effect_strength(struct aw8624 *aw8624)
 		aw8624->level = 0x30;
 		break;
 	default:
+		/* any other magnitude scales the gain linearly, so a HAL can follow the intensity slider */
+		if (aw8624->play.vmax_mv > 0 && aw8624->play.vmax_mv < 0x7fff)
+			aw8624->level = clamp((aw8624->play.vmax_mv * 0x80 + 0x3fff) / 0x7fff, 1, 0x80);
 		break;
 	}
 	VIB_DEBUG("aw8624->level =0x%x", aw8624->level);
@@ -2695,7 +2698,11 @@ static int aw8624_haptics_upload_effect(struct input_dev *dev,
 		aw8624->effect_id = data[0];
 		VIB_DEBUG("aw8624->effect_id =%d", aw8624->effect_id);
 		play->vmax_mv = effect->u.periodic.magnitude;	/*vmax level */
-		if (aw8624->info.gain_flag == 1)
+		/* gain_flag pins the three legacy strengths to full level; other magnitudes pass through */
+		if (aw8624->info.gain_flag == 1 &&
+		    (play->vmax_mv == 0 ||
+		     play->vmax_mv == AW8624_MEDIUM_MAGNITUDE ||
+		     play->vmax_mv == AW8624_STRONG_MAGNITUDE))
 			play->vmax_mv = AW8624_LIGHT_MAGNITUDE;
 		VIB_DEBUG("aw8624->play.vmax_mv = 0x%x",
 			  aw8624->play.vmax_mv);
