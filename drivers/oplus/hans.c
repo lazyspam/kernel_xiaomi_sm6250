@@ -12,12 +12,26 @@
 #include <linux/netlink.h>
 #include <linux/skbuff.h>
 #include <linux/sched/signal.h>
+#include <linux/moduleparam.h>
+#include <linux/cred.h>
+#include <linux/string.h>
 #include <net/sock.h>
 #include <linux/hans.h>
 
 #define NETLINK_PORT_HANS	(0x15356)
 
 bool hans_daemon_connected;
+bool hans_enabled = true;
+module_param_named(enabled, hans_enabled, bool, 0644);
+MODULE_PARM_DESC(enabled, "report events to the ColorOS hans daemon");
+
+/* the ColorOS hans daemon: system uid, process named "hans" */
+bool hans_is_daemon(void)
+{
+	return READ_ONCE(hans_enabled) &&
+	       uid_eq(current_uid(), KUIDT_INIT(HANS_SYSTEM_UID)) &&
+	       !strncmp(current->group_leader->comm, "hans", TASK_COMM_LEN);
+}
 static struct sock *sock_handle;
 static atomic_t hans_daemon_port = ATOMIC_INIT(-1);
 
@@ -89,11 +103,9 @@ static void hans_handler(struct sk_buff *skb)
 	struct nlmsghdr *nlh;
 	unsigned int len;
 
-	/* only the daemon (system uid) may talk to us */
-	if (NETLINK_CREDS(skb)->uid.val != HANS_SYSTEM_UID) {
-		pr_err_ratelimited("uid %d denied\n", NETLINK_CREDS(skb)->uid.val);
+	/* only the daemon may talk to us; input runs in the sender's context */
+	if (NETLINK_CREDS(skb)->uid.val != HANS_SYSTEM_UID || !hans_is_daemon())
 		return;
-	}
 	if (skb->len < NLMSG_SPACE(0))
 		return;
 

@@ -9,9 +9,14 @@
  * Ported from the 4.14 Oplus staging driver. The daemon picks the raw
  * netlink protocol below on kernels older than 5.10.
  *
- * Every hook is gated on hans_active(): nothing is reported, and no extra
- * locks are taken, until a hans daemon has done its handshake. ROMs that
- * don't ship hans never do one.
+ * Kept off other ROMs at two levels:
+ *  - only the hans daemon (uid system, process "hans") may open a netlink
+ *    socket on NETLINK_OPLUS_HANS; everyone else gets EPROTONOSUPPORT, as
+ *    if the protocol didn't exist. Xiaomi's millet uses 29 on some kernels,
+ *    so a HyperOS millet client sees exactly what it sees without hans.
+ *  - every hook is gated on hans_active(): nothing is reported, and no
+ *    extra locks are taken, until that daemon has done its handshake.
+ * /sys/module/hans/parameters/enabled=0 turns all of it off at runtime.
  */
 #ifndef _LINUX_HANS_H
 #define _LINUX_HANS_H
@@ -72,11 +77,15 @@ enum pkg_cmd {
 #include <linux/sched/jobctl.h>
 
 extern bool hans_daemon_connected;
+extern bool hans_enabled;
 
 static inline bool hans_active(void)
 {
-	return unlikely(READ_ONCE(hans_daemon_connected));
+	return unlikely(READ_ONCE(hans_daemon_connected)) &&
+	       READ_ONCE(hans_enabled);
 }
+
+bool hans_is_daemon(void);
 
 /* frozen by the cgroup v2 freezer or the v1 freezer */
 static inline bool is_frozen_tg(struct task_struct *task)
@@ -97,6 +106,7 @@ void hans_netfilter_deinit(void);
 void hans_check_signal(struct task_struct *p, int sig);
 #else
 static inline bool hans_active(void) { return false; }
+static inline bool hans_is_daemon(void) { return false; }
 static inline void hans_check_signal(struct task_struct *p, int sig) { }
 #endif /* CONFIG_OPLUS_HANS */
 
