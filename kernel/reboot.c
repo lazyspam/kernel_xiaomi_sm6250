@@ -44,6 +44,25 @@ int reboot_cpu;
 enum reboot_type reboot_type = BOOT_ACPI;
 int reboot_force;
 
+#ifdef CONFIG_DEBUG_PERSISTENT_LOG
+/* debug kernels: name whoever asked for the reboot, a userspace caller or a driver */
+static void log_restart_caller(const char *how, const char *cmd)
+{
+	struct task_struct *parent;
+
+	rcu_read_lock();
+	parent = rcu_dereference(current->real_parent);
+	pr_emerg("reboot: %s cmd='%s' by %s[%d] uid=%u parent %s[%d]\n",
+		 how, cmd ? cmd : "", current->comm, task_pid_nr(current),
+		 from_kuid(&init_user_ns, current_uid()),
+		 parent ? parent->comm : "?", parent ? task_pid_nr(parent) : -1);
+	rcu_read_unlock();
+	dump_stack();
+}
+#else
+static inline void log_restart_caller(const char *how, const char *cmd) { }
+#endif
+
 /*
  * If set, this is used for preparing the system to power off.
  */
@@ -60,6 +79,7 @@ void (*pm_power_off_prepare)(void);
  */
 void emergency_restart(void)
 {
+	log_restart_caller("emergency_restart", NULL);
 	kmsg_dump(KMSG_DUMP_EMERG);
 	machine_emergency_restart();
 }
@@ -213,6 +233,7 @@ void migrate_to_reboot_cpu(void)
  */
 void kernel_restart(char *cmd)
 {
+	log_restart_caller("kernel_restart", cmd);
 	kernel_restart_prepare(cmd);
 	migrate_to_reboot_cpu();
 	syscore_shutdown();
