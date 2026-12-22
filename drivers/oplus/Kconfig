@@ -33,3 +33,11 @@ config OPLUS_DEVINFO
 	  Adds /proc/devinfo/ufs and /proc/devinfo/ufs_version, the storage
 	  chip's name and firmware as ColorOS expects them. Its storage
 	  service fails on every screen on/off without them.
+
+config OPLUS_SHELL_TEMP
+	bool "ColorOS shell temperature file"
+	depends on PROC_FS
+	default n
+	help
+	  Adds /proc/shell-temp, where the ColorOS thermal daemon keeps its
+	  estimate of the phone's outside temperature.
