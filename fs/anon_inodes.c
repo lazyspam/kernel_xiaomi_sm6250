@@ -51,6 +51,25 @@ static struct file_system_type anon_inode_fs_type = {
 	.kill_sb	= kill_anon_super,
 };
 
+/*
+ * KernelSU's fd wrapper rewrites the mode, the SELinux label and the open
+ * handler of the inode it gets from anon_inode_getfile(). On the shared inode
+ * that would change every eventfd, epoll, signalfd and sync_file in the
+ * system, so the wrapper gets an inode of its own.
+ */
+static struct inode *anon_inode_get(const char *name)
+{
+	if (IS_ENABLED(CONFIG_KSU) && !strcmp(name, "[ksu_fdwrapper]"))
+		return alloc_anon_inode(anon_inode_mnt->mnt_sb);
+
+	/*
+	 * We know the anon_inode inode count is always greater than zero,
+	 * so ihold() is safe.
+	 */
+	ihold(anon_inode_inode);
+	return anon_inode_inode;
+}
+
 /**
  * anon_inode_getfile - creates a new file instance by hooking it up to an
  *                      anonymous inode, and a dentry that describe the "class"
@@ -73,6 +92,7 @@ struct file *anon_inode_getfile(const char *name,
 {
 	struct qstr this;
 	struct path path;
+	struct inode *inode;
 	struct file *file;
 
 	if (IS_ERR(anon_inode_inode))
@@ -80,6 +100,12 @@ struct file *anon_inode_getfile(const char *name,
 
 	if (fops->owner && !try_module_get(fops->owner))
 		return ERR_PTR(-ENOENT);
+
+	inode = anon_inode_get(name);
+	if (IS_ERR(inode)) {
+		file = ERR_CAST(inode);
+		goto err_module;
+	}
 
 	/*
 	 * Link the inode to a directory entry by creating a unique name
@@ -91,21 +117,16 @@ struct file *anon_inode_getfile(const char *name,
 	this.hash = 0;
 	path.dentry = d_alloc_pseudo(anon_inode_mnt->mnt_sb, &this);
 	if (!path.dentry)
-		goto err_module;
+		goto err_iput;
 
 	path.mnt = mntget(anon_inode_mnt);
-	/*
-	 * We know the anon_inode inode count is always greater than zero,
-	 * so ihold() is safe.
-	 */
-	ihold(anon_inode_inode);
 
-	d_instantiate(path.dentry, anon_inode_inode);
+	d_instantiate(path.dentry, inode);
 
 	file = alloc_file(&path, OPEN_FMODE(flags), fops);
 	if (IS_ERR(file))
 		goto err_dput;
-	file->f_mapping = anon_inode_inode->i_mapping;
+	file->f_mapping = inode->i_mapping;
 
 	file->f_flags = flags & (O_ACCMODE | O_NONBLOCK);
 	file->private_data = priv;
@@ -114,6 +135,9 @@ struct file *anon_inode_getfile(const char *name,
 
 err_dput:
 	path_put(&path);
+	goto err_module;
+err_iput:
+	iput(inode);
 err_module:
 	module_put(fops->owner);
 	return file;
