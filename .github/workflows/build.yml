@@ -36,7 +36,7 @@ on:
         description: "BakaSU branch, tag or commit"
         required: false
         type: string
-        default: "963810b7" # BakaSU main 2026-12-15, needs susfs v2.4.0
+        default: "fa2d5e6d" # BakaSU main 2026-12-20 (v1.0.0), needs susfs v2.4.0
       ksu_debug:
         description: "KSU: CONFIG_KSU_DEBUG (verbose KernelSU logs)"
         required: false
@@ -66,7 +66,7 @@ on:
 env:
   DEFCONFIG: "vendor/xiaomi/miatoll_defconfig"
   KSU_REPO: "https://github.com/Baka-SU/BakaSU"
-  KSU_BRANCH: ${{ inputs.ksu_ref || '963810b7' }}
+  KSU_BRANCH: ${{ inputs.ksu_ref || 'fa2d5e6d' }}
   CLANG_URL: "https://github.com/topnotchfreaks/clang/releases/download/v1.0.0/clang-r547379.tar.gz"
   KBUILD_BUILD_USER: ${{ github.repository_owner }}
   KBUILD_BUILD_HOST: "github-actions"
