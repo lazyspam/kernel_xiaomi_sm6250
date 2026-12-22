@@ -24,3 +24,12 @@ config OPLUS_HANS
 	  frozen apps to the ColorOS hans daemon so it can thaw them. Stays
 	  idle until the daemon connects over netlink, so other ROMs are
 	  unaffected.
+
+config OPLUS_DEVINFO
+	bool "ColorOS storage device info files"
+	depends on PROC_FS && SCSI_UFSHCD=y
+	default n
+	help
+	  Adds /proc/devinfo/ufs and /proc/devinfo/ufs_version, the storage
+	  chip's name and firmware as ColorOS expects them. Its storage
+	  service fails on every screen on/off without them.
